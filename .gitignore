@@ -42,3 +42,7 @@ temp/
 .pnpm-store/
 .npm/
 .yarn/
+
+# Local development database (backend/scripts/dev-server.js)
+backend/.mongo-data/
+**/.mongo-data/

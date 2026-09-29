@@ -1,5 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import BambuLivePanel from '../components/BambuLivePanel';
+import useEdgeMqtt, { resolveMqttUrl } from '../lib/useEdgeMqtt';
 
 export default function PrinterDetail({ printers = [], logs = [], onCommand, onDisconnect }) {
   const { id } = useParams();
@@ -7,6 +9,25 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
   const consoleContainerRef = useRef(null);
 
   const printer = printers.find(p => p.id === id || p._id === id);
+
+  // Bambu Lab printers stream through the PrintGuard detection edge. Its live
+  // data — printer parameters, link state, detections — arrives over MQTT.
+  const isBambu = /bambu/i.test(printer?.type || '');
+  const [edgeConfig, setEdgeConfig] = useState(null);
+  useEffect(() => {
+    if (!isBambu) return undefined;
+    let cancelled = false;
+    fetch('/api/printguard/config', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => { if (!cancelled && cfg) setEdgeConfig(cfg); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isBambu]);
+  const live = useEdgeMqtt({
+    url: isBambu && edgeConfig ? resolveMqttUrl(edgeConfig.mqtt_ws_url) : null,
+    baseTopic: edgeConfig?.base_topic || 'printguard',
+    serial: printer?.serial,
+  });
 
   // G-code mock console logs
   const [consoleLogs, setConsoleLogs] = useState([
@@ -105,8 +126,25 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
     }
   };
 
+  // While this printer is attached to the edge, the cards below show the live
+  // MQTT telemetry instead of the periodically stored values.
+  const attachedLive = isBambu && Boolean(printer.serial)
+    && live.printer?.state === 'connected' && live.printer?.serial === printer.serial;
+  const liveTel = attachedLive ? live.telemetry : null;
+  const STATE_TO_STATUS = { RUNNING: 'PRINTING', PREPARE: 'HEATING', PAUSE: 'PAUSED', IDLE: 'IDLE', FINISH: 'IDLE', FAILED: 'ERROR' };
+  const view = liveTel ? {
+    ...printer,
+    nozzleTemp: liveTel.nozzle_temp != null ? Number(liveTel.nozzle_temp).toFixed(1) : printer.nozzleTemp,
+    targetNozzleTemp: liveTel.nozzle_target ?? printer.targetNozzleTemp,
+    bedTemp: liveTel.bed_temp != null ? Number(liveTel.bed_temp).toFixed(1) : printer.bedTemp,
+    targetBedTemp: liveTel.bed_target ?? printer.targetBedTemp,
+    progress: liveTel.progress ?? printer.progress,
+    status: printer.status === 'ERROR' ? 'ERROR' : (STATE_TO_STATUS[liveTel.state] || printer.status),
+    timeRemaining: liveTel.remaining_min != null ? `${liveTel.remaining_min} min` : printer.timeRemaining,
+  } : printer;
+
   // Safe access helpers
-  const timeRemaining = printer.timeRemaining || '—';
+  const timeRemaining = view.timeRemaining || '—';
   const timeShort = timeRemaining !== '—' ? (timeRemaining.split(' ')[0] || '—') : '—';
 
   return (
@@ -152,31 +190,17 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
 
       {/* Camera Live stream and Logs Grid */}
       <div className="grid grid-cols-12 gap-6">
-        {/* Live feed video container */}
+        {/* Live detection — shown only once the printer passes every connection check */}
         <div className="col-span-12 lg:col-span-8">
-          <div className="relative bg-white dark:bg-slate-900 border border-outline-variant dark:border-slate-800 rounded-2xl overflow-hidden group">
-            <div className="absolute top-4 left-4 z-10 flex items-center gap-2 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-lg border border-outline-variant/30 dark:border-slate-800/60 text-xs">
-              <span className="material-symbols-outlined text-primary text-[14px]">videocam</span>
-              <span className="font-technical-data text-on-surface dark:text-white font-semibold">LIVE_FEED_01</span>
+          {isBambu ? (
+            <BambuLivePanel printer={printer} live={live} config={edgeConfig} />
+          ) : (
+            <div className="bg-white dark:bg-slate-900 border border-outline-variant dark:border-slate-800 rounded-2xl p-10 text-center space-y-2">
+              <span className="material-symbols-outlined text-on-surface-variant/50 dark:text-slate-600 text-4xl">videocam_off</span>
+              <p className="text-sm font-semibold text-on-surface dark:text-white">Live AI defect detection is available for Bambu Lab printers</p>
+              <p className="text-xs text-on-surface-variant dark:text-slate-400">Connect a Bambu Lab printer from Connect Node to stream its camera through the detection edge.</p>
             </div>
-            <div className="absolute bottom-4 right-4 z-10 font-technical-data text-[10px] text-on-surface-variant/80 dark:text-slate-400 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md px-3 py-1 rounded-lg border border-outline-variant/30 dark:border-slate-800/60">
-              last updated 3s ago
-            </div>
-            <div className="aspect-video w-full bg-slate-50 dark:bg-slate-950">
-              <img 
-                className="w-full h-full object-cover" 
-                src="https://lh3.googleusercontent.com/aida-public/AB6AXuDygfR-z1BHgMunWrsuBAwmfZhvpJOuYLJ3bYbEOfno6fz-qegOer7fq2h8UxKjUshHx3MglaRa_pKK1XwLs0zfXYQ7g__hnUK_0FnVTTud4HX33XWemLIsqIR9U6dBPyBoxKWv5ZPMJ1Ev2_7VYLZekKHR9YVmf1sk_2aUUvqab5S5HkTVbXbA6xOUbgjIkZHyptNiUe6QEXmJhntIt_3ivND-F6mM5XpHB8XzmtgnV4-ZZkd4PoHjFg" 
-                alt="Printer Build Chamber" 
-              />
-            </div>
-            {/* Live progress footer */}
-            <div className="absolute bottom-0 left-0 w-full h-1.5 bg-slate-200 dark:bg-slate-800">
-              <div 
-                className="h-full bg-primary transition-all duration-1000 rounded-full" 
-                style={{ width: `${printer.status === 'PRINTING' ? (printer.progress || 0) : 0}%` }}
-              ></div>
-            </div>
-          </div>
+          )}
         </div>
 
         {/* Telemetry Logs Panel for this printer */}
@@ -222,27 +246,27 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
         <div className="flex flex-wrap gap-3">
           <button
             onClick={handleStartPrint}
-            disabled={printer.status !== 'IDLE'}
+            disabled={view.status !== 'IDLE'}
             className="bg-primary text-white font-label-caps text-xs font-bold px-5 py-2.5 rounded-lg hover:bg-blue-700 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
           >
             START
           </button>
           <button
             onClick={handlePause}
-            disabled={printer.status !== 'PRINTING'}
+            disabled={view.status !== 'PRINTING'}
             className="bg-secondary text-white font-label-caps text-xs font-bold px-5 py-2.5 rounded-lg hover:opacity-90 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
           >
             PAUSE
           </button>
           <button
             onClick={handleCancel}
-            disabled={printer.status === 'IDLE'}
+            disabled={view.status === 'IDLE'}
             className="bg-error text-white font-label-caps text-xs font-bold px-5 py-2.5 rounded-lg hover:opacity-90 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
           >
             STOP
           </button>
  
-          {printer.status === 'ERROR' && printer.errorAlert === 'Paused by Operator' && (
+          {view.status === 'ERROR' && view.errorAlert === 'Paused by Operator' && (
             <button 
               onClick={handleResume}
               className="bg-primary text-white font-label-caps text-xs font-bold px-5 py-2.5 rounded-lg hover:bg-blue-700 active:scale-95 transition-all"
@@ -251,7 +275,7 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
             </button>
           )}
  
-          {printer.status === 'ERROR' && printer.errorAlert !== 'Paused by Operator' && (
+          {view.status === 'ERROR' && view.errorAlert !== 'Paused by Operator' && (
             <button 
               onClick={handleDismiss}
               className="bg-primary text-white font-label-caps text-xs font-bold px-5 py-2.5 rounded-lg hover:bg-blue-700 active:scale-95 transition-all"
@@ -260,7 +284,7 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
             </button>
           )}
  
-          {printer.status === 'HEATING' && (
+          {view.status === 'HEATING' && (
             <button 
               onClick={handleCancel}
               className="bg-error text-white font-label-caps text-xs font-bold px-5 py-2.5 rounded-lg hover:opacity-90 active:scale-95 transition-all"
@@ -278,7 +302,7 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
           <span className="font-label-caps text-[10px] text-on-surface-variant dark:text-slate-400 font-bold uppercase tracking-wide">Nozzle Temp</span>
           <div className="flex justify-between items-end mt-4">
             <div className="font-technical-data text-2xl font-bold text-on-surface dark:text-white">
-              {printer.nozzleTemp ?? '—'}
+              {view.nozzleTemp ?? '—'}
               <span className="text-sm font-body-default text-on-surface-variant dark:text-slate-400 font-normal ml-0.5">°C</span>
             </div>
             {/* Sparkline chart */}
@@ -286,12 +310,12 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
               <div className="w-full bg-primary/20 h-2 rounded-sm"></div>
               <div className="w-full bg-primary/20 h-3 rounded-sm"></div>
               <div className="w-full bg-primary/20 h-4 rounded-sm"></div>
-              <div className={`w-full h-6 rounded-sm ${printer.status === 'PRINTING' || printer.status === 'HEATING' ? 'bg-primary' : 'bg-primary/20'}`}></div>
-              <div className={`w-full h-5 rounded-sm ${printer.status === 'PRINTING' || printer.status === 'HEATING' ? 'bg-primary' : 'bg-primary/20'}`}></div>
+              <div className={`w-full h-6 rounded-sm ${view.status === 'PRINTING' || view.status === 'HEATING' ? 'bg-primary' : 'bg-primary/20'}`}></div>
+              <div className={`w-full h-5 rounded-sm ${view.status === 'PRINTING' || view.status === 'HEATING' ? 'bg-primary' : 'bg-primary/20'}`}></div>
             </div>
           </div>
           <span className="text-[10px] font-technical-data text-on-surface-variant dark:text-slate-400 mt-3 block">
-            TARGET: {printer.targetNozzleTemp ?? '—'}°C
+            TARGET: {view.targetNozzleTemp ?? '—'}°C
           </span>
         </div>
 
@@ -300,7 +324,7 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
           <span className="font-label-caps text-[10px] text-on-surface-variant dark:text-slate-400 font-bold uppercase tracking-wide">Bed Temp</span>
           <div className="flex justify-between items-end mt-4">
             <div className="font-technical-data text-2xl font-bold text-on-surface dark:text-white">
-              {printer.bedTemp ?? '—'}
+              {view.bedTemp ?? '—'}
               <span className="text-sm font-body-default text-on-surface-variant dark:text-slate-400 font-normal ml-0.5">°C</span>
             </div>
             {/* Sparkline chart */}
@@ -308,12 +332,12 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
               <div className="w-full bg-primary/20 h-3 rounded-sm"></div>
               <div className="w-full bg-primary/20 h-3 rounded-sm"></div>
               <div className="w-full bg-primary/20 h-4 rounded-sm"></div>
-              <div className={`w-full h-5 rounded-sm ${printer.status === 'PRINTING' || printer.status === 'HEATING' ? 'bg-primary' : 'bg-primary/20'}`}></div>
-              <div className={`w-full h-4 rounded-sm ${printer.status === 'PRINTING' || printer.status === 'HEATING' ? 'bg-primary' : 'bg-primary/20'}`}></div>
+              <div className={`w-full h-5 rounded-sm ${view.status === 'PRINTING' || view.status === 'HEATING' ? 'bg-primary' : 'bg-primary/20'}`}></div>
+              <div className={`w-full h-4 rounded-sm ${view.status === 'PRINTING' || view.status === 'HEATING' ? 'bg-primary' : 'bg-primary/20'}`}></div>
             </div>
           </div>
           <span className="text-[10px] font-technical-data text-on-surface-variant dark:text-slate-400 mt-3 block">
-            TARGET: {printer.targetBedTemp ?? '—'}°C
+            TARGET: {view.targetBedTemp ?? '—'}°C
           </span>
         </div>
 
@@ -322,8 +346,8 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
           <span className="font-label-caps text-[10px] text-on-surface-variant dark:text-slate-400 font-bold uppercase tracking-wide">Progress</span>
           <div className="flex justify-between items-end mt-4">
             <div className="font-technical-data text-2xl font-bold text-primary">
-              {printer.status === 'PRINTING' ? (printer.progress || 0) : printer.status === 'HEATING' ? '0' : '—'}
-              {printer.status === 'PRINTING' && <span className="text-sm font-body-default text-on-surface-variant dark:text-slate-400 font-normal ml-0.5">%</span>}
+              {view.status === 'PRINTING' ? (view.progress || 0) : view.status === 'HEATING' ? '0' : '—'}
+              {view.status === 'PRINTING' && <span className="text-sm font-body-default text-on-surface-variant dark:text-slate-400 font-normal ml-0.5">%</span>}
             </div>
             <div className="w-16 h-8 flex items-end gap-[2px]">
               <div className="w-full bg-primary h-1 rounded-sm"></div>
@@ -334,7 +358,7 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
             </div>
           </div>
           <span className="text-[10px] font-technical-data text-on-surface-variant dark:text-slate-400 mt-3 block">
-            {printer.status === 'PRINTING' ? 'BUILD ACTIVE' : 'NO ACTIVE BUILD'}
+            {view.status === 'PRINTING' ? 'BUILD ACTIVE' : 'NO ACTIVE BUILD'}
           </span>
         </div>
 
@@ -343,12 +367,12 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
           <span className="font-label-caps text-[10px] text-on-surface-variant dark:text-slate-400 font-bold uppercase tracking-wide">Time Remaining</span>
           <div className="flex justify-between items-end mt-4">
             <div className="font-technical-data text-2xl font-bold text-on-surface dark:text-white">
-              {printer.status === 'PRINTING' ? timeShort : printer.status === 'HEATING' ? 'Heating' : '—'}
+              {view.status === 'PRINTING' ? timeShort : view.status === 'HEATING' ? 'Heating' : '—'}
             </div>
             <span className="material-symbols-outlined text-on-surface-variant dark:text-slate-400 text-2xl">schedule</span>
           </div>
           <span className="text-[10px] font-technical-data text-on-surface-variant dark:text-slate-400 mt-3 block">
-            {printer.status === 'PRINTING' ? 'ESTIMATING COMPLETION' : 'STANDBY MODE'}
+            {view.status === 'PRINTING' ? 'ESTIMATING COMPLETION' : 'STANDBY MODE'}
           </span>
         </div>
       </section>
@@ -410,7 +434,7 @@ export default function PrinterDetail({ printers = [], logs = [], onCommand, onD
             </div>
             <div className="flex justify-between">
               <span className="text-xs text-on-surface-variant dark:text-slate-400">Ambient Temperature</span>
-              <span className="font-technical-data text-xs font-semibold text-on-surface dark:text-white">42.8°C (Enclosure)</span>
+              <span className="font-technical-data text-xs font-semibold text-on-surface dark:text-white">{liveTel?.chamber_temp != null ? `${Number(liveTel.chamber_temp).toFixed(1)}°C (chamber)` : '—'}</span>
             </div>
           </div>
         </div>

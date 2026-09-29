@@ -6,6 +6,11 @@ const PrinterSchema = new mongoose.Schema({
   type: { type: String, required: true },
   status: { type: String, default: 'IDLE' },
   ip: { type: String, default: '' },
+  serial: { type: String, default: '', index: true },
+  // Bambu LAN access code: needed to reconnect, never sent to the browser.
+  // select:false keeps it out of every query unless explicitly requested.
+  accessCode: { type: String, default: '', select: false },
+  lastConnectedAt: { type: Date, default: null },
   nozzleTemp: { type: Number, default: 24 },
   targetNozzleTemp: { type: Number, default: 0 },
   bedTemp: { type: Number, default: 22 },
